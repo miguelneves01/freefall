@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .providers import chatgpt
+from .providers import chatgpt, plan_cli
 
 TIMEOUT = 5.0  # seconds per status command
 LIMIT = 64 * 1024  # bytes of output read, at most
@@ -114,15 +114,7 @@ def find(cli: AgentCLI, env: dict[str, str] | None = None, home: Path | None = N
     env = os.environ if env is None else env
     if cli.id == "codex":
         return chatgpt.find_codex(None, env=env, home=home)
-    seen: set[str] = set()
-    for folder in [*chatgpt._candidate_dirs(home or Path.home()), *chatgpt._path_dirs(env)]:
-        if folder in seen or not chatgpt._safe_owner(Path(folder)):
-            continue
-        seen.add(folder)
-        found = chatgpt.trusted_executable(os.path.join(folder, cli.binary))
-        if found:
-            return found
-    return None
+    return plan_cli.find_cli(cli.binary, env=env, home=home, tool=cli.account)
 
 
 def run_status(argv: list[str], env: dict[str, str], cwd: str, timeout: float = TIMEOUT) -> tuple[int, str] | None:

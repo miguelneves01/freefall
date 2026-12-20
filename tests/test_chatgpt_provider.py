@@ -22,7 +22,7 @@ from websockets.asyncio.server import unix_serve
 
 from freefall.cli import _key_vendor, chatgpt_plan_check
 from freefall.config import Config
-from freefall.providers import chatgpt, get_provider
+from freefall.providers import chatgpt, get_provider, plan_cli
 from freefall.providers.base import Message, ProviderError
 from freefall.server import Hub
 from freefall.server.session import HEADER
@@ -41,8 +41,8 @@ def _ignore_real_codex_install(monkeypatch):
     """Tests pass a fake home. Keep the real system install folders (such as
     /opt/homebrew/bin) out of the search, or a machine that has Codex
     installed finds it and tests that expect "not found" fail."""
-    real = chatgpt._candidate_dirs
-    monkeypatch.setattr(chatgpt, "_candidate_dirs", lambda home: [d for d in real(home) if d.startswith(str(home))])
+    real = plan_cli._candidate_dirs
+    monkeypatch.setattr(plan_cli, "_candidate_dirs", lambda home: [d for d in real(home) if d.startswith(str(home))])
 
 
 @pytest.fixture
@@ -220,7 +220,7 @@ def test_doctor_with_a_hostile_path_runs_nothing(tmp_path, monkeypatch):
     exe.write_text(f"#!/bin/sh\ntouch {marker}\necho Logged in using ChatGPT\n", encoding="utf-8")
     exe.chmod(0o755)
     monkeypatch.chdir(work)
-    monkeypatch.setattr(chatgpt, "_candidate_dirs", lambda home: [])  # exercise only PATH
+    monkeypatch.setattr(plan_cli, "_candidate_dirs", lambda home: [])  # exercise only PATH
     expected = "lookup skipped" if chatgpt.ownership_issue() else "not found"
     for path in [".", ""]:
         monkeypatch.setenv("PATH", path)

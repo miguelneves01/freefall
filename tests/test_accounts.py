@@ -52,12 +52,12 @@ def test_signed_in_signed_out_and_missing(home):
 
 def test_missing_cli(home, monkeypatch):
     # Nothing under this home, and the usual system folders hidden: not found.
-    monkeypatch.setattr(accounts.chatgpt, "_candidate_dirs", lambda h: [str(h / ".local/bin")])
+    monkeypatch.setattr(accounts.plan_cli, "_candidate_dirs", lambda h: [str(h / ".local/bin")])
     assert detect(home) == {c.id: accounts.MISSING for c in accounts.CLIS}
 
 
 def test_every_status_command(home, monkeypatch):
-    monkeypatch.setattr(accounts.chatgpt, "_candidate_dirs", lambda h: [str(h / ".local/bin")])
+    monkeypatch.setattr(accounts.plan_cli, "_candidate_dirs", lambda h: [str(h / ".local/bin")])
     fake(home, "codex", 'echo "Logged in using an API key - sk-***"')
     fake(
         home,
@@ -73,7 +73,7 @@ def test_every_status_command(home, monkeypatch):
 
 
 def test_a_hanging_cli_times_out_without_holding_up_the_others(home, monkeypatch):
-    monkeypatch.setattr(accounts.chatgpt, "_candidate_dirs", lambda h: [str(h / ".local/bin")])
+    monkeypatch.setattr(accounts.plan_cli, "_candidate_dirs", lambda h: [str(h / ".local/bin")])
     fake(home, "codex", "exec sleep 30")
     fake(home, "claude", "sleep 30 &\nwait")  # leaves a child holding the pipe
     fake(home, "agy", "exit 0")
@@ -96,7 +96,7 @@ def test_the_child_gets_no_keys(home):
 
 
 def test_an_untrusted_cli_is_never_run(home, monkeypatch):
-    monkeypatch.setattr(accounts.chatgpt, "_candidate_dirs", lambda h: [str(h / ".local/bin")])
+    monkeypatch.setattr(accounts.plan_cli, "_candidate_dirs", lambda h: [str(h / ".local/bin")])
     marker = home / "ran"
     fake(home, "agy", f"touch {marker}; exit 0")
     folder = home / ".local/bin"

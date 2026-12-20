@@ -36,18 +36,26 @@ One app-server process is shared per event loop and binary.
 from __future__ import annotations
 
 import asyncio
-import atexit
 import json
-import os
 import re
 import subprocess
-from collections import deque
-from glob import glob
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
 from .. import __version__
+from . import plan_cli
 from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .plan_cli import (  # noqa: F401  (re-exported: callers and tests import them from here)
+    _ENV_KEEP,
+    _SYSTEM_PATH,
+    _TRUSTED_GIDS,
+    CLISpec,
+    Transport,
+    _candidate_dirs,
+    _path_dirs,
+    _safe_owner,
+    trusted_executable,
+)
 
 TOOL_NAME = "freefall_commands"
 MAX_LINES_PER_CALL = 24
@@ -162,81 +170,22 @@ def codex_error(prefix: str, err: Any, model: str | None) -> str:
 
 
 # ------------------------------------------------------------------ finding the CLI
-# Groups whose members can already act as root (macOS): a folder they may write
-# to is as trusted as a root-owned one. Homebrew's /opt/homebrew/bin is admin-writable.
-_TRUSTED_GIDS = {0, 80}  # wheel, admin
-_SYSTEM_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-
-
-def _candidate_dirs(home: Path) -> list[str]:
-    """Where `codex` usually lives. Searched before PATH, so an earlier PATH
-    folder cannot shadow a normal install."""
-    dirs = [
-        str(home / ".local/bin"),
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-        str(home / ".npm-global/bin"),
-        str(home / ".bun/bin"),
-        str(home / ".volta/bin"),
-        str(home / ".cargo/bin"),
-    ]
-    dirs += sorted(glob(str(home / ".nvm/versions/node/*/bin")), reverse=True)
-    return dirs
+# Discovery, trust and the trimmed environment are shared with the other
+# signed-in CLI providers (plan_cli.py); the names stay importable from here.
+CODEX = CLISpec(
+    tool="Codex",
+    binary="codex",
+    plan="your ChatGPT plan",
+    bin_setting="codex_bin",
+    bin_env="FREEFALL_CODEX_BIN",
+    sign_in=SIGN_IN_HINT,
+    install="Install it yourself (see developers.openai.com/codex).",
+)
 
 
 def ownership_issue() -> str | None:
     """Windows needs a native ownership check before we can trust a CLI."""
-    if not hasattr(os, "getuid"):
-        return (
-            "Freefall could not find a trusted Codex CLI because file ownership checks "
-            "are unavailable on this platform. Choose another provider."
-        )
-    return None
-
-
-def _safe_owner(path: Path) -> bool:
-    """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
-    if ownership_issue():
-        return False
-    try:
-        st = path.stat()
-    except OSError:
-        return False
-    if st.st_uid not in (0, os.getuid()) or st.st_mode & 0o002:
-        return False
-    return not (st.st_mode & 0o020) or st.st_gid in _TRUSTED_GIDS
-
-
-def trusted_executable(path: str | Path) -> str | None:
-    """`path` itself (absolute, unresolved) when it is an executable file that
-    nobody but root, admins or this user can replace: the file, its folder,
-    and the file and folder a symlink points to. Else None."""
-    p = Path(path)
-    if not p.is_absolute():
-        return None
-    try:
-        real = p.resolve(strict=True)
-    except (OSError, RuntimeError):
-        return None
-    if not real.is_file() or not os.access(real, os.X_OK):
-        return None
-    if all(_safe_owner(x) for x in {p.parent, real, real.parent}):
-        return str(p)
-    return None
-
-
-def _path_dirs(env: dict[str, str]) -> list[str]:
-    """PATH folders that may be searched: absolute only, never empty, relative or the current folder."""
-    try:
-        cwd = os.path.realpath(os.getcwd())
-    except OSError:
-        cwd = None
-    out = []
-    for entry in env.get("PATH", "").split(os.pathsep):
-        if not entry or not os.path.isabs(entry) or os.path.realpath(entry) == cwd:
-            continue
-        out.append(entry)
-    return out
+    return plan_cli.ownership_issue("Codex")
 
 
 def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path | None = None) -> str | None:
@@ -248,67 +197,12 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
     current-folder entries are skipped). Every candidate must pass
     `trusted_executable`. Callers keep the returned path and use it for every
     Codex command they run."""
-    if ownership_issue():
-        return None
-    env = os.environ if env is None else env
-    explicit = (getattr(config, "codex_bin", "") or env.get("FREEFALL_CODEX_BIN") or "").strip()
-    if explicit:
-        p = os.path.expanduser(explicit)
-        return trusted_executable(p) if os.path.isabs(p) else None
-    seen: set[str] = set()
-    for folder in [*_candidate_dirs(home or Path.home()), *_path_dirs(env)]:
-        if folder in seen or not _safe_owner(Path(folder)):
-            continue
-        seen.add(folder)
-        found = trusted_executable(os.path.join(folder, "codex"))
-        if found:
-            return found
-    return None
-
-
-# Environment the Codex CLI gets: what it needs to run and reach the network,
-# never the brain's API keys (OPENAI_API_KEY and friends) or anything else.
-_ENV_KEEP = {
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "SHELL",
-    "TMPDIR",
-    "LANG",
-    "TERM",
-    "CODEX_HOME",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "HTTPS_PROXY",
-    "HTTP_PROXY",
-    "NO_PROXY",
-    "ALL_PROXY",
-    "https_proxy",
-    "http_proxy",
-    "no_proxy",
-    "all_proxy",
-    "__CF_USER_TEXT_ENCODING",
-}
+    return CODEX.find(config, env=env, home=home)
 
 
 def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None = None) -> dict[str, str]:
-    """A trimmed environment for Codex. PATH holds only trusted folders: where
-    `codex` was found, where it really lives (an npm install runs
-    `#!/usr/bin/env node`), the usual install folders and the system ones."""
-    env = os.environ if env is None else env
-    out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
-    folders = [
-        os.path.dirname(codex),
-        os.path.dirname(os.path.realpath(codex)),
-        *_candidate_dirs(home or Path.home()),
-        *_SYSTEM_PATH,
-    ]
-    path: list[str] = []
-    for f in folders:
-        if f not in path and os.path.isdir(f) and _safe_owner(Path(f)):
-            path.append(f)
-    out["PATH"] = os.pathsep.join(path)
-    return out
+    """A trimmed environment for Codex (plan_cli.child_env)."""
+    return plan_cli.child_env(codex, env, home)
 
 
 def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | None:
@@ -442,113 +336,11 @@ async def verify_no_mcp(client: "CodexClient", disabled: set[str]) -> None:
 
 
 # ---------------------------------------------------------------------- transport
-class Transport:
-    """One JSON-RPC peer: newline-delimited JSON objects."""
-
-    async def send(self, msg: dict) -> None:
-        raise NotImplementedError
-
-    async def recv(self) -> dict | None:
-        """Next message, or None when the peer is gone."""
-        raise NotImplementedError
-
-    async def close(self) -> None:
-        raise NotImplementedError
-
-    def stderr_tail(self) -> str:
-        return ""
-
-
-_LIVE_PIDS: set[int] = set()
-
-
-@atexit.register
-def _kill_leftovers() -> None:
-    for pid in list(_LIVE_PIDS):
-        try:
-            os.kill(pid, 15)
-        except OSError:
-            pass
-
-
-class ProcessTransport(Transport):
+class ProcessTransport(plan_cli.ProcessTransport):
     """Runs the Codex CLI as a child process and speaks JSON-RPC on its stdio."""
 
     def __init__(self, argv: list[str], cwd: str | None = None, env: dict[str, str] | None = None):
-        self.argv, self.cwd = argv, cwd
-        self.env = child_env(argv[0]) if env is None else env
-        self.proc: asyncio.subprocess.Process | None = None
-        self._err: deque[str] = deque(maxlen=20)
-        self._err_task: asyncio.Task | None = None
-
-    async def start(self) -> None:
-        try:
-            self.proc = await asyncio.create_subprocess_exec(
-                *self.argv,
-                cwd=self.cwd,
-                env=self.env,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                limit=32 * 1024 * 1024,
-            )
-        except OSError as exc:
-            raise ProviderError(f"could not start the Codex CLI ({exc.strerror or exc})") from exc
-        _LIVE_PIDS.add(self.proc.pid)
-        self._err_task = asyncio.create_task(self._drain_stderr())
-
-    async def _drain_stderr(self) -> None:
-        assert self.proc and self.proc.stderr
-        while line := await self.proc.stderr.readline():
-            self._err.append(line.decode("utf-8", "replace").rstrip())
-
-    def stderr_tail(self) -> str:
-        return " | ".join(list(self._err)[-3:])[-400:]
-
-    async def send(self, msg: dict) -> None:
-        if not self.proc or not self.proc.stdin or self.proc.stdin.is_closing():
-            raise ProviderError("the Codex CLI is not running")
-        self.proc.stdin.write((json.dumps(msg, separators=(",", ":")) + "\n").encode())
-        try:
-            await self.proc.stdin.drain()
-        except (BrokenPipeError, ConnectionResetError) as exc:
-            raise ProviderError("the Codex CLI closed its input") from exc
-
-    async def recv(self) -> dict | None:
-        assert self.proc and self.proc.stdout
-        while True:
-            try:
-                line = await self.proc.stdout.readline()
-            except (ValueError, asyncio.LimitOverrunError):
-                continue  # an oversized line: skip it rather than stall
-            if not line:
-                return None
-            try:
-                msg = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(msg, dict):
-                return msg
-
-    async def close(self) -> None:
-        p = self.proc
-        if p is None:
-            return
-        if p.returncode is None:
-            try:
-                if p.stdin and not p.stdin.is_closing():
-                    p.stdin.close()
-                async with asyncio.timeout(2):
-                    await p.wait()
-            except (TimeoutError, ProcessLookupError, OSError):
-                try:
-                    p.kill()
-                    await p.wait()
-                except ProcessLookupError:
-                    pass
-        _LIVE_PIDS.discard(p.pid)
-        if self._err_task:
-            self._err_task.cancel()
+        super().__init__(argv, cwd, child_env(argv[0]) if env is None else env, label="the Codex CLI")
 
 
 # ------------------------------------------------------------------ JSON-RPC client
