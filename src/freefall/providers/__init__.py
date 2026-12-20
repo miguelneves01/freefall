@@ -33,6 +33,7 @@ VENDORS: dict[str, str] = {
     "chatgpt": "chatgpt",
     "codex": "chatgpt",
     "gemini-cli": "gemini_cli",
+    "claude-code": "claude_code",
     "fake": "fake",
 }
 
@@ -66,6 +67,7 @@ def get_provider(spec: str, config: Config | None = None) -> Provider:
         "chatgpt",
         "codex",
         "gemini-cli",
+        "claude-code",
     ):  # = the CLI's default model
         raise ConfigError(f"provider spec {spec!r} needs a model, e.g. {vendor}:<model>")
     try:

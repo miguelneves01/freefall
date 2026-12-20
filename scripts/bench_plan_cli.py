@@ -1,6 +1,6 @@
 """Time to first line and time per step, per planner path.
 
-    .venv/bin/python scripts/bench_plan_cli.py gemini-cli: chatgpt: anthropic:claude-haiku-5.5 --runs 5
+    .venv/bin/python scripts/bench_plan_cli.py gemini-cli: claude-code: chatgpt: anthropic:claude-haiku-5.5 --runs 5
 
 For each provider spec, one planner step on a fixed screenshot
 (clients/core/fixtures/frame.jpg) with the real planner prompt, timed from
@@ -12,8 +12,8 @@ the request to:
 Signed-in CLIs are timed two ways:
 
   cold         the CLI is started for the step (no process left from before)
-  warm         the CLI was started before the step (gemini-cli: and chatgpt:
-               keep one shared process)
+  warm         the CLI was started before the step (gemini-cli and chatgpt:
+               the shared process; claude-code: the process waiting on stdin)
 
 API providers (anthropic:, gemini:, openai:, openrouter: ...) are one HTTPS
 request per step; their first run pays the TLS handshake and is reported as
@@ -38,13 +38,13 @@ from freefall.providers import Frame, Message, get_provider
 ROOT = Path(__file__).resolve().parent.parent
 FRAME = Frame((ROOT / "clients/core/fixtures/frame.jpg").read_bytes(), 1280, 800, 0.0)
 TASK = "Task: click the search field and type hello. Write only command lines."
-CLI_VENDORS = {"gemini-cli", "chatgpt", "codex"}
+CLI_VENDORS = {"gemini-cli", "claude-code", "chatgpt", "codex"}
 
 
 async def close_cli(vendor: str) -> None:
-    from freefall.providers import chatgpt, gemini_cli
+    from freefall.providers import chatgpt, claude_code, gemini_cli
 
-    mod = {"gemini-cli": gemini_cli, "chatgpt": chatgpt, "codex": chatgpt}.get(vendor)
+    mod = {"gemini-cli": gemini_cli, "claude-code": claude_code, "chatgpt": chatgpt, "codex": chatgpt}.get(vendor)
     if mod is not None:
         await mod.close_all()
 

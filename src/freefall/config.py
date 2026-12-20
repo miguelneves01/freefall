@@ -101,6 +101,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "dexter_allow_cleartext",
         "codex_bin",
         "gemini_cli_bin",
+        "claude_code_bin",
         # Where the screen and the voice go: a cloned repo must not pick
         # another company than the one the user chose.
         "provider",
@@ -279,6 +280,10 @@ class Config:
     # in ACP mode. "" = find a trusted `gemini` like `codex` above, or an
     # absolute path; FREEFALL_GEMINI_BIN also works.
     gemini_cli_bin: str = ""
+    # Claude Code (provider "claude-code:"): the user's own `claude` CLI,
+    # headless. Read providers/claude_code.py about Claude plans first.
+    claude_code_bin: str = ""
+    claude_code_effort: str = "low"  # --effort per step; "" = the CLI's default
 
     # Ollama: thinking is off by default so thinking models
     # answer with command lines fast. [ollama] think = true keeps it on for
