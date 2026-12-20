@@ -33,7 +33,7 @@ fn company(vendor: &str) -> Option<&'static str> {
         "openrouter" => "OpenRouter",
         "openai" | "openai-responses" | "openai-realtime" | "realtime" | "openai-decisions" | "decisions"
         | "chatgpt" | "codex" => "OpenAI",
-        "anthropic" | "claude" => "Anthropic",
+        "anthropic" | "claude" | "claude-code" => "Anthropic",
         "gemini" | "google" | "gemini-live" | "gemini-computer-use" | "gemini-cli" => "Google",
         "deepseek" => "DeepSeek",
         "dashscope" | "qwen" | "qwen-omni" => "Alibaba Cloud",
@@ -243,6 +243,8 @@ mod tests {
     fn signed_in_cli_planners_name_their_company() {
         let gemini = created("gemini-cli:default", "local", "off", false);
         assert_eq!(recipients(&gemini, &none), ["Google"]);
+        let claude = created("claude-code:sonnet", "local", "off", false);
+        assert_eq!(recipients(&claude, &none), ["Anthropic"]);
     }
 
     #[test]

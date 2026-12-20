@@ -33,6 +33,7 @@ VENDORS: dict[str, str] = {
     "chatgpt": "chatgpt",
     "codex": "chatgpt",
     "gemini-cli": "gemini_cli",
+    "claude-code": "claude_code",
     "fake": "fake",
 }
 
@@ -61,7 +62,7 @@ def spec_problem(spec: str) -> str | None:
     vendor, model = split_spec(spec)
     if VENDORS.get(vendor) is None:
         return f"unknown provider vendor {vendor!r}; known: {', '.join(sorted(VENDORS))}"
-    if not model and vendor not in ("fake", "chatgpt", "codex", "gemini-cli"):  # = the CLI's default model
+    if not model and vendor not in ("fake", "chatgpt", "codex", "gemini-cli", "claude-code"):  # = the CLI's default model
         return f"provider spec {spec!r} needs a model, e.g. {vendor}:<model>"
     return None
 
