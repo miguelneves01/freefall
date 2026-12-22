@@ -25,6 +25,7 @@ FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
 def provider(tmp_path: Path, mode: str = "ok", **kw) -> tuple[claude_code.ClaudeCodeProvider, Path]:
     log = tmp_path / f"log-{mode}.jsonl"
     argv = [sys.executable, STUB, str(log), mode]
+    kw.setdefault("status_argv", [*argv, "auth", "status"])
     return claude_code.ClaudeCodeProvider("", workdir=str(tmp_path / "work"), argv=argv, **kw), log
 
 
@@ -152,3 +153,25 @@ def test_registered_keyless_and_without_a_model(tmp_path):
     assert p.name == "claude-code:default" and p.claude_bin is None
     with pytest.raises(ProviderError, match="Claude Code"):
         p._launch()
+
+
+def test_signed_in_comes_from_auth_status_not_the_init_account(tmp_path):
+    # A real signed-in CLI reports tokenSource "none" (or none at all) in its
+    # initialize reply; the stub does the same, and the step still runs.
+    p, _ = provider(tmp_path)
+    assert run(collect(p)) == 'click 10 20\ndone "ok"\n'
+
+
+def test_auth_status_classification(tmp_path):
+    ok = [sys.executable, STUB, str(tmp_path / "a.jsonl"), "ok", "auth", "status"]
+    out = [sys.executable, STUB, str(tmp_path / "b.jsonl"), "signedout", "auth", "status"]
+    assert claude_code.signed_in_issue(ok) is None
+    assert "not signed in" in (claude_code.signed_in_issue(out) or "")
+    assert "could not ask" in (claude_code.signed_in_issue([str(tmp_path / "missing")]) or "")
+
+
+def test_the_cli_keeps_its_setup_token_but_never_an_api_key(monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "x")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "y")
+    env = claude_code.CLAUDE.env(sys.executable)
+    assert "CLAUDE_CODE_OAUTH_TOKEN" in env and "ANTHROPIC_API_KEY" not in env
