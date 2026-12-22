@@ -41,6 +41,7 @@ Frames go inline as base64 image blocks over stdin, never to disk.
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any, AsyncIterator, Sequence
 
@@ -56,7 +57,10 @@ CLAUDE = CLISpec(
     bin_env="FREEFALL_CLAUDE_BIN",
     sign_in="Run `claude auth login` in a terminal and sign in.",
     install="Install it yourself (see code.claude.com).",
-    keep_env=frozenset({"CLAUDE_CONFIG_DIR"}),
+    # CLAUDE_CODE_OAUTH_TOKEN is how `claude setup-token` signs Claude Code in
+    # (Windows users often set it as a user variable). Freefall never reads it;
+    # it only stays in the official CLI's environment, as Claude Code needs it.
+    keep_env=frozenset({"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"}),
 )
 
 SYSTEM_PROMPT = (
@@ -132,12 +136,29 @@ def user_message(messages: Sequence[Message], images: Sequence[Frame]) -> dict:
     return {"type": "user", "message": {"role": "user", "content": content}}
 
 
-def check_prepared(account: Any, usage: Any, mcp: Any) -> None:
-    """Before any screen is sent: signed in, and the CLI's own report shows no
-    tool and no MCP server in what it would send to the model."""
-    source = (account or {}).get("tokenSource") if isinstance(account, dict) else None
-    if not source or source == "none":
-        raise ProviderError(f"Claude Code is not signed in. {CLAUDE.sign_in}")
+def signed_in_issue(status_argv: list[str]) -> str | None:
+    """Why Claude Code is not signed in, by its own `claude auth status`
+    (`loggedIn`), or None. The `account` in the stream-json initialize reply
+    cannot tell: a claude.ai sign-in has no tokenSource there and a
+    `claude setup-token` sign-in reports "none". The output is classified and
+    dropped (it holds the account's email)."""
+    done = plan_cli.run_cli(status_argv, timeout=15, keep=CLAUDE.keep_env)
+    if done is None:
+        return f"Freefall could not ask Claude Code whether it is signed in. {CLAUDE.sign_in}"
+    out = done.stdout or ""
+    start, end = out.find("{"), out.rfind("}")
+    try:
+        data = json.loads(out[start : end + 1]) if 0 <= start < end else None
+    except ValueError:
+        data = None
+    if done.returncode == 0 and isinstance(data, dict) and data.get("loggedIn") is True:
+        return None
+    return f"Claude Code is not signed in. {CLAUDE.sign_in}"
+
+
+def check_prepared(usage: Any, mcp: Any) -> None:
+    """Before any screen is sent: the CLI's own report shows no tool and no
+    MCP server in what it would send to the model."""
     usage = usage if isinstance(usage, dict) else {}
     tool_tokens = [
         c.get("name")
@@ -182,12 +203,12 @@ class ClaudeProcess:
         """Signed in and locked down, proven by the CLI before the step: no
         model call, nothing about the screen sent."""
         try:
-            init = await self.control("initialize")
+            await self.control("initialize")
             usage = await self.control("get_context_usage")
             mcp = await self.control("mcp_status")
         except TimeoutError as exc:
             raise ProviderError("Claude Code did not answer while starting") from exc
-        check_prepared((init or {}).get("account"), usage, mcp)
+        check_prepared(usage, mcp)
 
     @property
     def alive(self) -> bool:
@@ -273,6 +294,7 @@ class ClaudeCodeProvider:
         transport_factory: Any = None,
         turn_timeout_s: float = 90.0,
         reuse_turns: int = 1,
+        status_argv: list[str] | None = None,
     ):
         self.model = "" if model in ("", "default") else plan_cli.checked_model(model, "Claude Code")
         self.name = f"claude-code:{self.model or 'default'}"
@@ -285,12 +307,25 @@ class ClaudeCodeProvider:
         self.turn_timeout_s = turn_timeout_s
         self.reuse_turns = max(1, reuse_turns)
         self.timing = StreamTiming()
+        self._status_argv = status_argv
+        self._signed_in = False
+
+    async def _ensure_signed_in(self) -> None:
+        """Once per provider, before the first CLI starts: signed in, or a clear error."""
+        if self._signed_in or self._status_argv is None:
+            return
+        issue = await asyncio.to_thread(signed_in_issue, self._status_argv)
+        if issue:
+            raise ProviderError(issue)
+        self._signed_in = True
 
     def _launch(self) -> list[str]:
         if self._argv is None:
             if not self.claude_bin:
                 raise CLAUDE.missing()
             self._env = CLAUDE.env(self.claude_bin)
+            if self._status_argv is None:
+                self._status_argv = [self.claude_bin, "auth", "status"]
             self._argv = launch_argv(self.claude_bin, self.model, self.effort)
         return self._argv
 
@@ -302,10 +337,15 @@ class ClaudeCodeProvider:
     async def warm(self) -> None:
         """Start a CLI now and leave it waiting (nothing about the screen sent)."""
         argv = await asyncio.to_thread(self._launch) if self._argv is None else self._argv
+        try:
+            await self._ensure_signed_in()
+        except ProviderError:
+            return  # the step itself says why
         _start_standby(argv, self._cwd(), self._env, self._factory)
 
     async def _process(self) -> ClaudeProcess:
         argv = await asyncio.to_thread(self._launch) if self._argv is None else self._argv
+        await self._ensure_signed_in()
         kept = _KEPT.pop(tuple(argv), None)
         if kept is not None and kept.alive:
             return kept

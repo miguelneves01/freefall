@@ -11,6 +11,10 @@ import os
 import sys
 
 LOG, MODE = sys.argv[1], sys.argv[2]
+if sys.argv[3:5] == ["auth", "status"]:  # `claude auth status`
+    signed_in = MODE != "signedout"
+    print(json.dumps({"loggedIn": signed_in, "authMethod": "claude.ai" if signed_in else "none"}))
+    sys.exit(0 if signed_in else 1)
 
 
 def log(obj):
@@ -41,7 +45,9 @@ for raw in sys.stdin.buffer:
         body = {}
         if sub == "initialize":
             body = {
-                "account": {"tokenSource": "none" if MODE == "signedout" else "claude.ai", "apiProvider": "firstParty"}
+                # What a real signed-in CLI reports here: no tokenSource (claude.ai)
+                # or "none" (setup-token), so the provider asks `auth status` instead.
+                "account": {"tokenSource": "none", "apiProvider": "firstParty"}
             }
         elif sub == "get_context_usage":
             tools = [{"name": "mcp__x__y"}] if MODE == "mcp" else []
