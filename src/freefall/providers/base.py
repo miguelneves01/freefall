@@ -170,6 +170,12 @@ class StreamTiming:
     done_at: float | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    # Prompt-cache tokens and the provider's own durations, when it reports
+    # them (Claude Code's stream-json `result`); None when it does not.
+    cache_read_tokens: int | None = None
+    cache_creation_tokens: int | None = None
+    duration_ms: float | None = None
+    duration_api_ms: float | None = None
     # The reply stopped at the output token limit (max_tokens): its last
     # line may be cut in the middle, so the loop does not run it.
     truncated: bool = False

@@ -180,6 +180,7 @@ class ClaudeProcess:
         self.t = transport
         self.turns = 0
         self.checked = False
+        self.model: str | None = None  # from the CLI's init event
         self._rid = 0
 
     async def control(self, subtype: str, timeout: float = 30) -> Any:
@@ -307,6 +308,7 @@ class ClaudeCodeProvider:
         self.turn_timeout_s = turn_timeout_s
         self.reuse_turns = max(1, reuse_turns)
         self.timing = StreamTiming()
+        self.reported_model: str | None = None  # the model the CLI said it ran, last step
         self._status_argv = status_argv
         self._signed_in = False
 
@@ -381,6 +383,8 @@ class ClaudeCodeProvider:
                     tail = proc.t.stderr_tail()
                     raise ProviderError("Claude Code stopped mid-step" + (f": {tail}" if tail else ""))
                 kind = msg.get("type")
+                if kind == "system" and msg.get("subtype") == "init" and msg.get("model"):
+                    proc.model = str(msg["model"])  # what the CLI reports it runs, for usage logs
                 if not proc.checked:
                     if kind == "system" and msg.get("subtype") != "init":
                         continue
@@ -424,6 +428,10 @@ class ClaudeCodeProvider:
                     usage = msg.get("usage") or {}
                     self.timing.input_tokens = usage.get("input_tokens", self.timing.input_tokens)
                     self.timing.output_tokens = usage.get("output_tokens", self.timing.output_tokens)
+                    self.timing.cache_read_tokens = usage.get("cache_read_input_tokens")
+                    self.timing.cache_creation_tokens = usage.get("cache_creation_input_tokens")
+                    self.timing.duration_ms = msg.get("duration_ms")
+                    self.timing.duration_api_ms = msg.get("duration_api_ms")
                     if msg.get("is_error"):
                         raise ProviderError(error_words(str(msg.get("result") or msg.get("subtype") or "failed")))
                     proc.turns += 1
@@ -442,6 +450,7 @@ class ClaudeCodeProvider:
                 except RuntimeError:
                     pass
             self.timing.mark_done()
+            self.reported_model = proc.model
 
 
 def create(model: str, config: Any) -> ClaudeCodeProvider:

@@ -58,6 +58,9 @@ def test_streams_lines_and_sends_the_frame_over_stdin(tmp_path):
     assert user[0] == {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": FRAME.b64()}}
     assert "SYSTEM PROMPT" in user[-1]["text"] and "Task: open a new tab" in user[-1]["text"]
     assert p.timing.output_tokens == 12 and p.timing.first_token_at is not None
+    assert p.timing.cache_read_tokens == 900 and p.timing.cache_creation_tokens == 30
+    assert p.timing.duration_ms == 1234 and p.timing.duration_api_ms == 1100
+    assert p.reported_model == "claude-stub-1"
 
 
 def test_lockdown_and_sign_in_are_proven_before_the_screen_is_sent(tmp_path):

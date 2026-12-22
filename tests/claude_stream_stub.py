@@ -58,7 +58,7 @@ for raw in sys.stdin.buffer:
         continue
     if msg.get("type") != "user":
         continue
-    init = {"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}
+    init = {"type": "system", "subtype": "init", "tools": [], "mcp_servers": [], "model": "claude-stub-1"}
     if MODE == "initbad":
         init["tools"] = ["Bash"]
     send(init)
@@ -98,6 +98,13 @@ for raw in sys.stdin.buffer:
             "subtype": "success",
             "is_error": False,
             "result": "",
-            "usage": {"input_tokens": 1200, "output_tokens": 12},
+            "usage": {
+                "input_tokens": 1200,
+                "output_tokens": 12,
+                "cache_read_input_tokens": 900,
+                "cache_creation_input_tokens": 30,
+            },
+            "duration_ms": 1234,
+            "duration_api_ms": 1100,
         }
     )

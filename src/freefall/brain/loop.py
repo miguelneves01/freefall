@@ -2053,9 +2053,10 @@ class Brain:
         # skipped like lines after `done`; the turn goes on.
         rejected = False
         skipped: list[str] = []
+        first_line_t: float | None = None  # session clock: the first command line was complete
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued, rejected
+            nonlocal n_cmds, done_queued, rejected, first_line_t
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
@@ -2076,6 +2077,8 @@ class Brain:
                     rejected = True
                     continue
                 n_cmds += 1
+                if first_line_t is None:
+                    first_line_t = now
                 self._turn_commands = n_cmds  # a line went to the dispatcher: this turn is never planned again
                 t = ActionTiming(
                     turn=turn,
@@ -2189,6 +2192,7 @@ class Brain:
             ttft_ms=ttft,
             input_tokens=getattr(pt, "input_tokens", None),
             output_tokens=getattr(pt, "output_tokens", None),
+            **usage_fields(self.provider, pt, request_t, first_line_t),
             repeated_chunks=guard.repeats,
             reordered_chunks=guard.reordered,
             restarts=guard.restarts,
@@ -3078,6 +3082,37 @@ class Brain:
             error=result.error,
         )
         return result
+
+
+def usage_fields(provider, pt, request_t: float | None, first_line_t: float | None) -> dict:
+    """Per-step usage metrics for the session log: measured values only,
+    None where the provider reported nothing (never an estimate).
+
+    first_line_ms: request -> first complete command line (TTFL).
+    model_ms: request -> the reply ended; gen_ms: first token -> the reply
+    ended, so output_tps leaves out the start-up before the first token."""
+
+    def ms(a, b):
+        return None if a is None or b is None else round((b - a) * 1000, 1)
+
+    first_token = getattr(pt, "first_token_at", None)
+    done = getattr(pt, "done_at", None)
+    gen_ms = ms(first_token, done)
+    out = getattr(pt, "output_tokens", None)
+    tps = round(out / (gen_ms / 1000), 2) if isinstance(out, int) and gen_ms and gen_ms > 0 else None
+    model = getattr(provider, "reported_model", None) or getattr(provider, "model", None)
+    return dict(
+        provider=getattr(provider, "name", None),
+        model=model if isinstance(model, str) and model else None,
+        first_line_ms=ms(request_t, first_line_t),
+        model_ms=ms(getattr(pt, "request_start", None), done),
+        gen_ms=gen_ms,
+        output_tps=tps,
+        cache_read_tokens=getattr(pt, "cache_read_tokens", None),
+        cache_creation_tokens=getattr(pt, "cache_creation_tokens", None),
+        duration_ms=getattr(pt, "duration_ms", None),
+        duration_api_ms=getattr(pt, "duration_api_ms", None),
+    )
 
 
 def timing_table(timings: list[ActionTiming]) -> str:
