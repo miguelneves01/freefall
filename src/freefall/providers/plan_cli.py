@@ -5,7 +5,8 @@ and this module is where they live once:
 
 - find the CLI the user installed, in the usual install folders and then the
   absolute PATH folders, and trust it only when nobody but root, admins or
-  this user can replace it (`find_cli`, `trusted_executable`). On Windows the
+  this user can replace it (`find_cli`, `trusted_executable`; on Windows by
+  owner and DACL, `win_acl`). On Windows the
   `.exe` comes first, then an npm `.cmd` shim, which is never run through
   cmd.exe: it is resolved to `node.exe <script.js>` (`launch_prefix`), so no
   argument is ever parsed by a batch file. Prompts go over stdin, never argv.
@@ -35,6 +36,7 @@ from glob import glob
 from pathlib import Path
 from typing import Any, Callable
 
+from . import win_acl
 from .base import ProviderError
 
 # ------------------------------------------------------------------ trust
@@ -64,7 +66,16 @@ def _candidate_dirs(home: Path) -> list[str]:
 
 
 def ownership_issue(tool: str = "Codex") -> str | None:
-    """Windows needs a native ownership check before we can trust a CLI."""
+    """Why no CLI can be trusted on this platform, or None. POSIX checks owner
+    and mode bits; Windows checks owner and DACL (`win_acl`) and needs the
+    current user's SID for that."""
+    if os.name == "nt":
+        if win_acl.available():
+            return None
+        return (
+            f"Freefall could not find a trusted {tool} CLI because Windows file permissions "
+            "could not be checked (the current user is unknown). Choose another provider."
+        )
     if not hasattr(os, "getuid"):
         return (
             f"Freefall could not find a trusted {tool} CLI because file ownership checks "
@@ -77,6 +88,8 @@ def _safe_owner(path: Path) -> bool:
     """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
     if ownership_issue():
         return False
+    if os.name == "nt":
+        return win_acl.path_issue(path) is None
     try:
         st = path.stat()
     except OSError:
@@ -190,6 +203,11 @@ def launch_prefix(exe: str) -> list[str]:
     script = (folder / m.group(1).replace("\\", os.sep)).resolve()
     if folder not in script.parents or not script.is_file():
         raise ProviderError(f"{shim.name} points outside its own folder; Freefall will not run it")
+    # node.exe runs the script, so the script and every folder between it and
+    # the shim must be as safe as an executable would be.
+    chain = [script, *script.parents[: script.parents.index(folder)]]
+    if not all(_safe_owner(x) for x in chain):
+        raise ProviderError(f"{shim.name} runs a script that other users could change; Freefall will not run it")
     node = trusted_executable(shim.parent / "node.exe") or find_cli("node", tool="Node.js")
     if not node or not node.lower().endswith(".exe"):
         raise ProviderError(f"{shim.name} needs Node.js (node.exe), and Freefall found no trusted one")
