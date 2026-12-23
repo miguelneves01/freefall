@@ -208,6 +208,97 @@ fn confirmations_are_denied_and_queries_never_read_other_apps() {
     assert!(h.ax_reads.borrow().is_empty());
 }
 
+/// A drive session whose confirmations go to `answer`; `during` is the user
+/// input the monitor reports once the dialog closed.
+fn ask_session(
+    answer: bool,
+    during: Vec<UserEvent>,
+) -> (Client<MemTransport>, Brain, std::rc::Rc<std::cell::Cell<u32>>) {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    let (mut c, brain, _) = session(Mode::Drive, false);
+    c.cfg.drive_consent = true;
+    let asked = Rc::new(Cell::new(0));
+    let pending = Rc::new(RefCell::new(Vec::new()));
+    let (a, p) = (asked.clone(), pending.clone());
+    c.set_confirm_ask(Box::new(move |r| {
+        assert_eq!(r.summary, "press return (send)");
+        a.set(a.get() + 1);
+        // The clicks that answered the dialog reach the monitor meanwhile.
+        p.borrow_mut().extend(during.iter().copied());
+        answer
+    }));
+    c.set_user_monitor(Box::new(move || pending.borrow_mut().drain(..).collect()));
+    (c, brain, asked)
+}
+
+fn user(kind: UserEventKind, t: f64) -> UserEvent {
+    UserEvent { kind, tag: 0, t }
+}
+
+#[test]
+fn an_app_answers_confirmations_and_its_dialog_clicks_are_no_takeover() {
+    let clicks = vec![user(UserEventKind::MouseDown, 1.0), user(UserEventKind::MouseUp, 1.1)];
+    for answer in [true, false] {
+        let (mut c, mut brain, asked) = ask_session(answer, clicks.clone());
+        brain.say(
+            "confirm.request",
+            json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60}),
+        );
+        c.pump(T).unwrap();
+        assert_eq!(asked.get(), 1);
+        assert_eq!(
+            brain.expect("confirm.reply"),
+            json!({"confirm_id": "k1", "approved": answer})
+        );
+        assert!(brain.idle(), "no input.nack for the dialog's clicks");
+        assert!(!c.stopped());
+    }
+}
+
+#[test]
+fn esc_twice_while_the_dialog_is_open_denies_and_stops() {
+    let esc = UserEventKind::KeyDown { escape: true };
+    let (mut c, mut brain, _) = ask_session(
+        true,
+        vec![user(esc, 1.0), user(UserEventKind::KeyUp, 1.05), user(esc, 1.2)],
+    );
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    assert!(c.stopped(), "Esc twice still stops everything");
+    let mut reply = None;
+    while let Ok(Some(Incoming::Text(t))) = brain.0.recv(Duration::from_millis(50)) {
+        let v: Value = serde_json::from_str(&t).unwrap();
+        if v["type"] == "confirm.reply" {
+            reply = Some(v["data"].clone());
+        }
+    }
+    assert_eq!(reply, Some(json!({"confirm_id": "k1", "approved": false})));
+}
+
+#[test]
+fn a_stopped_session_never_asks() {
+    let (mut c, mut brain, asked) = ask_session(true, Vec::new());
+    let esc = UserEventKind::KeyDown { escape: true };
+    c.on_user_event(user(esc, 1.0)).unwrap();
+    c.on_user_event(user(esc, 1.2)).unwrap();
+    assert!(c.stopped());
+    while brain.0.recv(Duration::from_millis(20)).unwrap().is_some() {}
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k2", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(asked.get(), 0);
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k2", "approved": false})
+    );
+}
+
 #[test]
 fn private_background_session_acts_on_the_target_without_the_pointer() {
     let (mut c, mut brain, h) = session(Mode::Background, true);

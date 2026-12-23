@@ -2,8 +2,15 @@
 //!
 //! ```text
 //! freefall-windows --fake [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-//!                  [--mode dry-run|background|drive] [--private NAME] [--seconds N]
+//!                  [--mode dry-run|background|guide|drive] [--private NAME] [--seconds N]
+//!                  [--drive-consent] [--confirm-stdio]
 //! ```
+//!
+//! Drive (SendInput on the whole desktop) runs only with `--drive-consent`:
+//! the app that starts the client asked the user first (Freefall Tray's
+//! one-time notice). `--confirm-stdio` hands each confirmation to that app
+//! over stdout/stdin ([`CONFIRM_PREFIX`]); without it every confirmation is
+//! denied.
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
 //! scripted accessibility tree, input recorder): nothing on this machine is
@@ -33,6 +40,10 @@ pub struct Args {
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
+    /// The launching app asked the user before drive mode (`--drive-consent`).
+    pub drive_consent: bool,
+    /// Ask the launching app about confirmations over stdio (`--confirm-stdio`).
+    pub confirm_stdio: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -44,6 +55,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         fake: false,
         seconds: 30,
         yes: false,
+        drive_consent: false,
+        confirm_stdio: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -56,20 +69,18 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
+            "--drive-consent" => a.drive_consent = true,
+            "--confirm-stdio" => a.confirm_stdio = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+    // Drive needs the launching app's consent flow: a bare terminal run has
+    // none, so it stays refused there. The safeguards (modifier guard,
+    // takeover, Esc twice, release on exit) are the session's, as in every
+    // mode; see the #55 review notes in keys.rs and session.rs.
+    if a.mode == Mode::Drive && !a.drive_consent {
+        return Err("drive mode needs --drive-consent: the app that starts this client asks the user first".into());
     }
     // Background acts only on a bound app, and only --private binds one: a full
     // screen session would answer every acting line with no_target_app (#1155).
@@ -82,7 +93,66 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME] [--seconds N] [--yes] [--drive-consent] [--confirm-stdio]";
+
+/// The stdout line that hands a confirmation to the launching app, followed
+/// by JSON `{confirm_id, summary, countdown_s}`. The app answers on stdin
+/// with `yes <confirm_id>`; any other line, end of input or the countdown
+/// running out denies.
+pub const CONFIRM_PREFIX: &str = "confirm_request ";
+/// The longest a confirmation waits for the app's answer, in seconds
+/// (the brain itself waits 60).
+pub const CONFIRM_MAX_WAIT_S: f64 = 30.0;
+
+/// Does `line` approve confirmation `id`? Only an exact `yes <id>` does.
+pub fn confirm_answer(line: &str, id: &str) -> bool {
+    line.trim().strip_prefix("yes ").is_some_and(|rest| rest.trim() == id)
+}
+
+/// How long to wait for the app: the brain's countdown, at most
+/// [`CONFIRM_MAX_WAIT_S`]; a missing or nonsense value waits 10 s.
+pub fn confirm_wait(countdown_s: f64) -> Duration {
+    let asked = if countdown_s.is_finite() && countdown_s > 0.0 {
+        countdown_s
+    } else {
+        10.0
+    };
+    Duration::from_secs_f64(asked.min(CONFIRM_MAX_WAIT_S))
+}
+
+/// The confirmation asker over stdio: prints the request, waits for the
+/// app's answer line from a reader thread.
+pub fn stdio_confirm_ask() -> crate::session::ConfirmAsk {
+    use std::io::{BufRead, Write};
+    use std::sync::mpsc;
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    Box::new(move |r| {
+        while rx.try_recv().is_ok() {} // an answer to an earlier request never counts
+        let ask = serde_json::json!({
+            "confirm_id": r.confirm_id,
+            "summary": r.summary,
+            "countdown_s": r.countdown_s,
+        });
+        let mut out = std::io::stdout().lock();
+        if writeln!(out, "{CONFIRM_PREFIX}{ask}")
+            .and_then(|_| out.flush())
+            .is_err()
+        {
+            return false;
+        }
+        drop(out);
+        rx.recv_timeout(confirm_wait(r.countdown_s))
+            .is_ok_and(|line| confirm_answer(&line, &r.confirm_id))
+    })
+}
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -216,6 +286,7 @@ pub fn run_with_output(
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
     let verified = cfg.owner_token.is_some();
     cfg.mode = a.mode;
+    cfg.drive_consent = a.mode == Mode::Drive && a.drive_consent;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -237,6 +308,9 @@ pub fn run_with_output(
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
+    if a.confirm_stdio {
+        c.set_confirm_ask(stdio_confirm_ask());
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     if verified {
@@ -500,6 +574,19 @@ mod tests {
     }
 
     #[test]
+    fn only_an_exact_yes_for_this_confirmation_approves() {
+        assert!(confirm_answer("yes k_1", "k_1"));
+        assert!(confirm_answer("  yes k_1\r", "k_1"));
+        for line in ["", "yes", "y k_1", "yes k_2", "no k_1", "yes k_1 k_2", "YES k_1"] {
+            assert!(!confirm_answer(line, "k_1"), "{line:?}");
+        }
+        assert_eq!(confirm_wait(60.0), Duration::from_secs(30));
+        assert_eq!(confirm_wait(5.0), Duration::from_secs(5));
+        assert_eq!(confirm_wait(f64::NAN), Duration::from_secs(10));
+        assert_eq!(confirm_wait(-1.0), Duration::from_secs(10));
+    }
+
+    #[test]
     fn a_brain_that_serves_another_freefall_is_named_plainly() {
         use crate::session::ANOTHER_FREEFALL;
         assert_eq!(exit_code(Err(ANOTHER_FREEFALL.into())), ANOTHER_FREEFALL_EXIT);
@@ -757,14 +844,24 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_is_the_default_and_drive_is_refused() {
+    fn dry_run_is_the_default_and_drive_needs_consent() {
         let a = parse_args(&s(&["--fake", "--text", "hi"])).unwrap();
         assert_eq!(
             (a.mode, a.fake, a.brain.as_str()),
             (Mode::DryRun, true, DEFAULT_BRAIN_URL)
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
-        assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        assert!(
+            parse_args(&s(&["--mode", "drive"]))
+                .unwrap_err()
+                .contains("--drive-consent")
+        );
+        let drive = parse_args(&s(&["--mode", "drive", "--drive-consent", "--confirm-stdio"])).unwrap();
+        assert_eq!(
+            (drive.mode, drive.drive_consent, drive.confirm_stdio),
+            (Mode::Drive, true, true)
+        );
+        assert!(drive.private.is_none(), "drive acts on the whole desktop");
         assert!(
             parse_args(&s(&["--mode", "background"]))
                 .unwrap_err()

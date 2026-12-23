@@ -18,7 +18,7 @@ use crate::owner;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
-use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent, UserEventKind};
 use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
@@ -51,6 +51,10 @@ impl ClientConfig {
         }
     }
 }
+
+/// Shows a confirmation to the user and returns their answer (false on no
+/// answer). Blocks the session while it waits, as the brain does.
+pub type ConfirmAsk = Box<dyn FnMut(&ConfirmRequest) -> bool>;
 
 /// `start` with an owner token, when the brain did not prove it holds it.
 pub const NOT_OURS: &str = "brain not verified: the program at the brain's address did not prove it is the brain \
@@ -144,6 +148,9 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// Who answers a confirmation when the policy is Deny: an app that shows
+    /// it to the user (the tray's dialog). None: denied.
+    confirm_ask: Option<ConfirmAsk>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -175,6 +182,7 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            confirm_ask: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -427,7 +435,20 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                let approved = if self.stopped {
+                    false
+                } else if self.cfg.confirm == ConfirmPolicy::Approve {
+                    true
+                } else if let Some(mut ask) = self.confirm_ask.take() {
+                    let yes = ask(r);
+                    self.confirm_ask = Some(ask);
+                    // Answering the dialog is user input, not a takeover:
+                    // drop it, keep only Esc (twice stops everything).
+                    self.drop_input_but_escape()?;
+                    yes && !self.stopped
+                } else {
+                    false
+                };
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -609,6 +630,27 @@ impl<T: Transport> Client<T> {
     /// every command.
     pub fn set_user_monitor(&mut self, monitor: UserMonitor) {
         self.monitor = Some(monitor);
+    }
+
+    /// Ask the user about each confirmation instead of denying it. A stopped
+    /// session still denies without asking; a yes counts only from `ask`.
+    pub fn set_confirm_ask(&mut self, ask: ConfirmAsk) {
+        self.confirm_ask = Some(ask);
+    }
+
+    /// Drain the monitor, feeding only Esc presses to the session: the clicks
+    /// and keys that answered a confirmation dialog must not take over.
+    fn drop_input_but_escape(&mut self) -> Result<(), String> {
+        let events = match self.monitor.as_mut() {
+            Some(m) => m(),
+            None => return Ok(()),
+        };
+        for e in events {
+            if matches!(e.kind, UserEventKind::KeyDown { escape: true }) {
+                self.on_user_event(e)?;
+            }
+        }
+        Ok(())
     }
 
     /// Feed everything the user did since the last poll to the session.

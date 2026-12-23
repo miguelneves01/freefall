@@ -48,8 +48,13 @@ pub fn disclosure(a: &Args) -> String {
         Some(name) => format!("only the windows of {name} (Private mode)"),
         None => "your full screen (display 1)".into(),
     };
+    let drive = if a.mode == freefall_client_core::protocol::Mode::Drive {
+        " Drive mode: Freefall moves your mouse and types on your keyboard; touching either pauses it."
+    } else {
+        ""
+    };
     format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends. \
+        "Freefall is sharing {what} with the brain at {} until this run ends.{drive} \
          Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
          Esc twice may not reach Freefall while a window running as administrator has focus; \
          click another window first, or close this terminal to stop.",
@@ -180,6 +185,10 @@ mod tests {
         );
         let private = runner::parse_args(&["--private".to_string(), "notepad".to_string()]).unwrap();
         assert!(disclosure(&private).contains("only the windows of notepad"));
+        assert!(!disclosure(&full).contains("mouse"));
+        let drive = ["--mode", "drive", "--drive-consent"].map(String::from);
+        let drive = runner::parse_args(&drive).unwrap();
+        assert!(disclosure(&drive).contains("moves your mouse and types on your keyboard"));
     }
 
     #[test]
